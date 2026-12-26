@@ -8,6 +8,6 @@
     "url": "git+https://github.com/thanoban/neurotrack-productivity-intelligence.git"
   },
   "bin": { "neurotrack": "bin/neurotrack.js" },
-  "files": ["bin", "vendor"],
+  "files": ["bin", "vendor", "THIRD_PARTY_LICENSES.txt"],
   "engines": { "node": ">=18" }
 }

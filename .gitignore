@@ -1,6 +1,7 @@
 /target
 /npm/vendor
 /npm/LICENSE
+/npm/THIRD_PARTY_LICENSES.txt
 *.tgz
 node_modules
 

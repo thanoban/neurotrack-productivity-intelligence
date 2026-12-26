@@ -133,4 +133,9 @@ Use it only on yourself. Tracking someone else without their clear consent is wr
 | `data/evidence.json` | The studies behind each reading |
 | `npm` | The package that starts it with one command |
 
-[Plan](docs/PLAN.md) | [Research](docs/RESEARCH.md) | [MIT licence](LICENSE)
+[Plan](docs/PLAN.md) | [Research](docs/RESEARCH.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
+
+## Licence
+
+Free and open source under the [MIT licence](LICENSE). The libraries inside keep their
+[own licences](THIRD_PARTY_LICENSES.txt).
