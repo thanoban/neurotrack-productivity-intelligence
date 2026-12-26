@@ -1,0 +1,13 @@
+{
+  "name": "neurotrack-local",
+  "version": "0.1.0",
+  "description": "A private, local view of how you work and how it affects your mind",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thanoban/neurotrack-productivity-intelligence.git"
+  },
+  "bin": { "neurotrack": "bin/neurotrack.js" },
+  "files": ["bin", "vendor"],
+  "engines": { "node": ">=18" }
+}
