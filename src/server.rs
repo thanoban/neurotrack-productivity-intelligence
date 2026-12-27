@@ -1,7 +1,9 @@
 //! Local HTTP API and MCP over HTTP. Listens on this computer only.
 
 use crate::collect::Shared;
-use crate::store::{Checkin, Reaction, Settings, Store, now_ms};
+use crate::collect::remind::Nudge;
+use crate::store::{Away, Checkin, Reaction, Settings, Sleep, Store, now_ms};
+use crate::zone::Zones;
 use crate::{analyze, model};
 use anyhow::Result;
 use axum::extract::{Query, Request, State};
@@ -48,10 +50,31 @@ pub fn allowed(h: &HeaderMap, port: u16, docker: bool) -> bool {
     host && origin && site
 }
 
-async fn guard(State((app, port)): State<(App, u16)>, req: Request, next: Next) -> Response {
-    let docker = app.settings.lock().unwrap().docker;
+/// The key may come as `Authorization: Bearer KEY` or `X-API-Key: KEY`.
+fn has_key(h: &HeaderMap, key: &str) -> bool {
+    let text = |n: &str| h.get(n).and_then(|v| v.to_str().ok());
+    let given = text("authorization").and_then(|v| v.strip_prefix("Bearer ")).or_else(|| text("x-api-key")).unwrap_or("").trim();
+    // Takes the same time however much of it is right.
+    given.len() == key.len() && given.bytes().zip(key.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) == 0
+}
+
+#[derive(Clone)]
+struct Gate {
+    app: App,
+    port: u16,
+    key: Arc<str>,
+}
+
+async fn guard(State(Gate { app, port, key }): State<Gate>, req: Request, next: Next) -> Response {
+    let (docker, need) = {
+        let s = app.settings.lock().unwrap();
+        (s.docker, s.require_key)
+    };
     if !allowed(req.headers(), port, docker) {
         return Fail(StatusCode::FORBIDDEN, "only this computer may ask".into()).into_response();
+    }
+    if need && req.uri().path() != "/" && !has_key(req.headers(), &key) {
+        return Fail(StatusCode::UNAUTHORIZED, "send the key from: neurotrack key".into()).into_response();
     }
     let mut r = next.run(req).await;
     let h = r.headers_mut();
@@ -71,9 +94,13 @@ struct Ask {
 
 const HELP: &str = "NeuroTrack is running.
 
+Send your key with every request: Authorization: Bearer KEY
+To see the key, run: neurotrack key
+
 GET  /api/now                      what is happening right now
 GET  /api/day?date=today           one day: laps, apps, multitasking, six readings
 GET  /api/patterns?days=28         weak points, peak hours, trends
+GET  /api/week                     this week against the weeks before
 GET  /api/timeline?date=today      what was in front, in order
 GET  /api/evidence                 the studies behind the readings
 GET  /api/settings                 settings
@@ -81,7 +108,9 @@ POST /api/settings                 change settings, for example {\"camera\": tru
 POST /api/pause                    {\"minutes\": 30}, or {} until resumed
 POST /api/resume
 POST /api/checkin                  {\"mood\": 4, \"energy\": 3, \"stress\": 2, \"note\": \"\"}
-POST /api/reaction                 {\"median_ms\": 280, \"lapses\": 0, \"trials\": 10}
+POST /api/reaction                 {\"median_ms\": 280, \"lapses\": 0, \"trials\": 40, \"speed\": 3.6}
+POST /api/away                     {\"kind\": \"meeting\", \"start\": ms, \"end\": ms}, or no times for the last gap
+POST /api/sleep                    {\"start\": ms, \"end\": ms}
 POST /api/ask                      {\"question\": \"...\"} to your local model
 POST /api/delete                   {\"date\": \"2026-01-31\"} or {\"date\": \"all\"}
 POST /api/stop
@@ -103,6 +132,10 @@ pub fn change(app: Option<&Shared>, store: &Store, patch: &Value) -> Result<Sett
     for c in set.categories.values() {
         anyhow::ensure!(crate::category::ALL.contains(&c.as_str()), "use one of: {}", crate::category::ALL.join(", "));
     }
+    anyhow::ensure!((20..=240).contains(&set.break_after_min), "break_after_min must be 20 to 240");
+    if set.never_record != store.settings().never_record {
+        store.clean_titles(&set.never_record)?;
+    }
     store.save_settings(&set)?;
     if let Some(app) = app {
         *app.settings.lock().unwrap() = set.clone();
@@ -110,7 +143,7 @@ pub fn change(app: Option<&Shared>, store: &Store, patch: &Value) -> Result<Sett
     Ok(set)
 }
 
-fn router(app: App, port: u16) -> Router {
+fn router(app: App, port: u16, key: Arc<str>) -> Router {
     use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
     let mut cfg = StreamableHttpServerConfig::default();
     // No sessions: nothing to keep in memory between calls. The guard below checks hosts.
@@ -127,6 +160,7 @@ fn router(app: App, port: u16) -> Router {
         }))
         .route("/api/day", get(|Query(q): Query<Ask>| async move { with(move |s| analyze::day(s, analyze::parse_day(&q.date)?)).await }))
         .route("/api/patterns", get(|Query(q): Query<Ask>| async move { with(move |s| analyze::patterns(s, q.days.unwrap_or(28))).await }))
+        .route("/api/week", get(|| async { with(analyze::week).await }))
         .route("/api/timeline", get(|Query(q): Query<Ask>| async move {
             with(move |s| analyze::timeline(s, analyze::parse_day(&q.date)?, true, q.min_seconds.unwrap_or(0))).await
         }))
@@ -140,36 +174,85 @@ fn router(app: App, port: u16) -> Router {
         .route("/api/resume", post(|State(a): State<App>| async move { with(move |s| change(Some(&a), s, &json!({ "paused_until": 0 }))).await }))
         .route("/api/checkin", post(|Json(c): Json<Checkin>| async move { with(move |s| s.add_checkin(&c)).await }))
         .route("/api/reaction", post(|Json(r): Json<Reaction>| async move { with(move |s| s.add_reaction(&r)).await }))
+        .route("/api/away", post(|Json(p): Json<Value>| async move {
+            let times = p["start"].as_i64().zip(p["end"].as_i64());
+            with(move |s| away(s, p["kind"].as_str().unwrap_or(""), times)).await
+        }))
+        .route("/api/sleep", post(|Json(p): Json<Value>| async move {
+            with(move |s| {
+                let (Some(start), Some(end)) = (p["start"].as_i64(), p["end"].as_i64()) else { anyhow::bail!("send start and end") };
+                s.add_sleep(&Sleep { start, end, asleep_min: (end - start) as f64 / 60_000.0, source: "you".into() })
+            }).await
+        }))
+        .route("/api/remind", post(|State(a): State<App>, Json(p): Json<Value>| async move {
+            #[cfg(windows)]
+            crate::collect::try_nudge(&a, if p["show"] == "checkin" { Nudge::Checkin } else { Nudge::Break(60) });
+            Json(json!({ "shown": true }))
+        }))
         .route("/api/ask", post(|Json(p): Json<Value>| async move {
             with(move |s| Ok(json!({ "answer": model::ask(s, p["question"].as_str().unwrap_or(""))? }))).await
         }))
-        .route("/api/delete", post(|Json(p): Json<Value>| async move { with(move |s| delete(s, p["date"].as_str().unwrap_or("?"))).await }))
+        .route("/api/delete", post(|State(a): State<App>, Json(p): Json<Value>| async move {
+            with(move |_| {
+                let date = p["date"].as_str().unwrap_or("?");
+                // Hold the recorder's own connection, so nothing is written in between.
+                let s = a.store.lock().unwrap();
+                delete(&s, date)?;
+                if date == "all" || analyze::parse_day(date)? == analyze::today() {
+                    a.forget.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            }).await
+        }))
         .route("/api/stop", post(|State(a): State<App>, Json(_): Json<Value>| async move {
             a.stop.store(true, Ordering::Relaxed);
             Json(json!({ "stopping": true }))
         }))
         .nest_service("/mcp", mcp)
-        .layer(from_fn_with_state((app.clone(), port), guard))
+        .layer(from_fn_with_state(Gate { app: app.clone(), port, key }, guard))
         .with_state(app)
 }
 
 pub fn delete(s: &Store, date: &str) -> Result<()> {
     if date == "all" {
         s.delete(0, i64::MAX)?;
-        s.db.execute_batch("VACUUM")?;
+        s.db.execute_batch("DELETE FROM kv; DELETE FROM zone; VACUUM")?;
         return Ok(());
     }
-    let (a, b) = analyze::day_range(analyze::parse_day(date)?);
-    s.delete(a, b)
+    let (a, b) = Zones::load(s)?.range(analyze::parse_day(date)?);
+    s.delete(a, b)?;
+    s.db.execute("DELETE FROM kv WHERE k='personal'", [])?;
+    Ok(())
 }
 
-pub async fn run(app: App, listener: tokio::net::TcpListener) -> Result<()> {
+/// Say what a time away was. Without times, the last gap is meant.
+pub fn away(s: &Store, kind: &str, times: Option<(i64, i64)>) -> Result<Away> {
+    let (start, end) = match times {
+        Some(t) => t,
+        None => analyze::last_gap(s)?.ok_or_else(|| anyhow::anyhow!("no time away of 5 minutes or more in the last day"))?,
+    };
+    let a = Away { start, end, kind: kind.to_string() };
+    s.add_away(&a)?;
+    Ok(a)
+}
+
+pub async fn run(app: App, listener: tokio::net::TcpListener, key: String) -> Result<()> {
     let port = listener.local_addr()?.port();
     let stop = app.clone();
+    #[cfg(windows)]
+    let (mut close, mut off) = (tokio::signal::windows::ctrl_close()?, tokio::signal::windows::ctrl_shutdown()?);
+    #[cfg(windows)]
+    let closing = async move {
+        tokio::select! { _ = close.recv() => {}, _ = off.recv() => {} }
+    };
+    #[cfg(not(windows))]
+    let closing = std::future::pending::<()>();
     let wait = async move {
+        tokio::pin!(closing);
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => stop.stop.store(true, Ordering::Relaxed),
+                _ = &mut closing => stop.stop.store(true, Ordering::Relaxed),
                 _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
             }
             if stop.stop.load(Ordering::Relaxed) {
@@ -177,7 +260,7 @@ pub async fn run(app: App, listener: tokio::net::TcpListener) -> Result<()> {
             }
         }
     };
-    axum::serve(listener, router(app, port)).with_graceful_shutdown(wait).await?;
+    axum::serve(listener, router(app, port, key.into())).with_graceful_shutdown(wait).await?;
     Ok(())
 }
 
@@ -202,6 +285,24 @@ mod tests {
         assert!(!ok(&[("host", "localhost:4747"), ("origin", "http://localhost:3000")]));
         assert!(!ok(&[("host", "host.docker.internal:4747")]));
         assert!(allowed(&h(&[("host", "host.docker.internal:4747")]), 4747, true));
+    }
+
+    #[test]
+    fn a_wrong_key_is_refused() {
+        assert!(has_key(&h(&[("authorization", "Bearer abc123")]), "abc123"));
+        assert!(has_key(&h(&[("x-api-key", "abc123")]), "abc123"));
+        for bad in [&[][..], &[("authorization", "Bearer abc124")], &[("authorization", "abc123")], &[("x-api-key", "abc")]] {
+            assert!(!has_key(&h(bad), "abc123"));
+        }
+    }
+
+    #[test]
+    fn new_words_clean_old_titles() {
+        let s = Store::memory();
+        s.start_span(1, "Chrome", "My Bank").unwrap();
+        change(None, &s, &json!({ "never_record": ["bank"] })).unwrap();
+        let t: String = s.db.query_row("SELECT title FROM span", [], |r| r.get(0)).unwrap();
+        assert_eq!(t, "");
     }
 
     #[test]

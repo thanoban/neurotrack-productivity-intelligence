@@ -12,15 +12,15 @@
       "id": "tiredness", "name": "Mental tiredness",
       "question": "Is your mind slowing down?",
       "grade": "Moderate",
-      "why": "In six weeks of real office typing, tired people first made more corrections, then also slowed down. Across 75 million interactions, keystroke and click speed followed sleep and time of day. Eye closure is an established sleepiness measure.",
-      "refs": ["dejong2020", "althoff2017", "mckinley2011", "basner2011", "antler2022"]
+      "why": "In six weeks of office typing, people first made more corrections as the working day went on, then also slowed down. The authors read this as tiredness. Across 75 million interactions, keystroke and click speed followed sleep and time of day. Reaction speed drops after lost sleep, though a 3-minute test shows this less exactly than a long one.",
+      "refs": ["dejong2020", "althoff2017", "basner2011", "antler2022"]
     },
     {
       "id": "stress", "name": "Stress",
       "question": "Are your hands showing pressure?",
       "grade": "Weak",
-      "why": "Under stress, people trade pointer accuracy for speed. But in an eight-week field study, models built for each person reached a correlation of only about 0.2 to 0.3 with real stress, and one shared model about 0.1.",
-      "refs": ["banholzer2021", "naegelin2025"]
+      "why": "Under stress, the usual trade between pointer speed and accuracy shifts, so neither one alone says much. In an eight-week field study, models built for each person reached a correlation of only about 0.2 to 0.3 with real stress, and one shared model about 0.1. In 224 students the personal models did worse than the shared one. So personal weights are used only when they prove better on your own later days.",
+      "refs": ["banholzer2021", "naegelin2025", "aalbers2023"]
     },
     {
       "id": "lowenergy", "name": "Low energy and mood",
@@ -33,7 +33,7 @@
       "id": "sleep", "name": "Sleep and body clock",
       "question": "Are your nights getting short or irregular?",
       "grade": "Moderate",
-      "why": "Irregular sleep is linked to poorer mental health in a pooled analysis of eight studies. Keyboard activity can estimate rest and activity patterns. We only see when the computer is used, so this is the longest possible night, not measured sleep.",
+      "why": "Irregular sleep is linked to poorer mental health in a pooled analysis of eight studies. Keyboard activity can estimate rest and activity patterns. Without sleep times from you or a watch, we only see when the computer is used, so that is the longest possible night, not measured sleep.",
       "refs": ["messman2024", "druijff2021", "althoff2017"]
     },
     {
@@ -55,11 +55,11 @@
     "babajanyan2023": {"t": "Understanding Attentional Functioning in Adult ADHD", "a": "Babajanyan et al.", "y": 2023, "u": "https://doi.org/10.3390/ijerph20065077", "k": "Workshop with adults with ADHD"},
     "dejong2020": {"t": "Dynamics in typewriting performance reflect mental fatigue during real-life office work", "a": "de Jong et al.", "y": 2020, "u": "https://doi.org/10.1371/journal.pone.0239984", "k": "Field study, 6 weeks"},
     "althoff2017": {"t": "Harnessing the Web for Population-Scale Physiological Sensing: Sleep and Performance", "a": "Althoff et al.", "y": 2017, "u": "https://arxiv.org/abs/1701.07083", "k": "3 million nights, 75 million interactions"},
-    "mckinley2011": {"t": "Evaluation of eye metrics as a detector of fatigue", "a": "McKinley et al.", "y": 2011, "u": "https://doi.org/10.1177/0018720811411297", "k": "Lab study"},
     "basner2011": {"t": "Validity and Sensitivity of a Brief Psychomotor Vigilance Test to Sleep Deprivation", "a": "Basner et al.", "y": 2011, "u": "https://doi.org/10.1016/j.actaastro.2011.07.015", "k": "Lab study"},
     "antler2022": {"t": "The 3-Minute Psychomotor Vigilance Test Demonstrates Inadequate Convergent Validity", "a": "Antler et al.", "y": 2022, "u": "https://doi.org/10.3389/fnins.2022.815697", "k": "Lab study, 83 adults: short tests are less exact"},
     "banholzer2021": {"t": "Computer Mouse Movements as an Indicator of Work Stress", "a": "Banholzer et al.", "y": 2021, "u": "https://doi.org/10.2196/27121", "k": "Field study, 70 people, 7 weeks"},
     "naegelin2025": {"t": "One does not fit all: Detecting work-related stress from mouse, keyboard, and cardiac data in the field", "a": "Naegelin et al.", "y": 2025, "u": "https://doi.org/10.1101/2025.08.02.25332538", "k": "Preprint, field study, 36 people, 8 weeks"},
+    "aalbers2023": {"t": "Smartphone-Tracked Digital Markers of Momentary Subjective Stress in College Students", "a": "Aalbers et al.", "y": 2023, "u": "https://doi.org/10.2196/37469", "k": "Field study, 224 students, smartphones"},
     "vesel2020": {"t": "Effects of mood and aging on keystroke dynamics metadata and their diurnal patterns", "a": "Vesel et al.", "y": 2020, "u": "https://doi.org/10.1093/jamia/ocaa057", "k": "Large open sample, smartphones"},
     "zulueta2018": {"t": "Predicting Mood Disturbance Severity with Mobile Phone Keystroke Metadata", "a": "Zulueta et al.", "y": 2018, "u": "https://doi.org/10.2196/jmir.9775", "k": "Bipolar disorder, 8 weeks, smartphones"},
     "ross2021": {"t": "Naturalistic smartphone keyboard typing reflects processing speed and executive function", "a": "Ross et al.", "y": 2021, "u": "https://doi.org/10.1002/brb3.2363", "k": "19 people, smartphones"},

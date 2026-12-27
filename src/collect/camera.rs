@@ -20,6 +20,7 @@ pub fn run(shared: &Shared) {
     }
     let mut eye: Option<Eye> = None;
     let mut retry = Instant::now();
+    let mut last_picture = Instant::now();
     while !shared.stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(500));
         let set = shared.settings.lock().unwrap().clone_light();
@@ -46,6 +47,7 @@ pub fn run(shared: &Shared) {
         let mut t = shared.tally.lock().unwrap();
         match seen {
             Ok(Some(size)) => {
+                last_picture = Instant::now();
                 t.watch_s += EVERY_S;
                 shared.present.store(size > 0.0, Ordering::Relaxed);
                 if size > 0.0 {
@@ -53,7 +55,15 @@ pub fn run(shared: &Shared) {
                     t.lean += size * EVERY_S;
                 }
             }
-            Ok(None) => {} // no new picture yet
+            Ok(None) => {
+                // No new picture. After a while we no longer know if someone is there.
+                if last_picture.elapsed() > Duration::from_secs(30) {
+                    drop(t);
+                    shared.present.store(false, Ordering::Relaxed);
+                    eye = None; // open it again next time
+                    last_picture = Instant::now();
+                }
+            }
             Err(e) => {
                 drop(t);
                 eprintln!("camera stopped: {e:#}");

@@ -3,20 +3,29 @@
 mod analyze;
 mod category;
 mod collect;
+#[cfg(windows)]
+mod crypto;
 mod mcp;
 mod model;
+mod personal;
+#[cfg(windows)]
+mod react;
 mod rhythm;
 mod server;
+mod sleep;
 mod store;
+#[cfg(windows)]
+mod system;
 mod tally;
+mod zone;
 
 use analyze::{DayReport, num};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
-use std::time::{Duration, Instant};
-use store::{Checkin, Store};
+use std::time::Duration;
+use store::{Checkin, Sleep, Store};
 
 pub const EVIDENCE: &str = include_str!("../data/evidence.json");
 const PORT: u16 = 4747;
@@ -26,7 +35,7 @@ const PORT: u16 = 4747;
 struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
-    /// Port of the local API
+    /// Port of the local API, when starting
     #[arg(long, global = true, default_value_t = PORT, env = "NEUROTRACK_PORT")]
     port: u16,
 }
@@ -34,7 +43,13 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Start tracking (this is the default)
-    Start,
+    Start {
+        /// Run without a window
+        #[arg(long)]
+        background: bool,
+    },
+    /// Start with Windows: on or off
+    Autostart { switch: Switch },
     /// Stop tracking
     Stop,
     /// What is happening right now
@@ -50,26 +65,56 @@ enum Cmd {
         #[arg(default_value_t = 28)]
         days: i64,
     },
+    /// This week against the weeks before, and one thing to try
+    Week,
     /// Pause tracking, for some minutes or until you resume
     Pause { minutes: Option<i64> },
     /// Resume tracking
     Resume,
     /// Turn the camera on or off (off by default)
     Camera { switch: Switch },
-    /// Save how you feel, each from 1 to 5: mood energy stress
+    /// Save how you feel, each from 1 to 5: mood energy stress. Asks if you give none
     Checkin {
         /// 1 very low, 5 very good
-        mood: i64,
+        #[arg(requires = "stress")]
+        mood: Option<i64>,
         /// 1 empty, 5 full
-        energy: i64,
+        energy: Option<i64>,
         /// 1 calm, 5 very stressed
-        stress: i64,
+        stress: Option<i64>,
         /// Anything you want to remember
         #[arg(default_value = "")]
         note: String,
+        #[arg(long, hide = true)]
+        wait: bool,
     },
-    /// One-minute reaction check
-    React,
+    /// Three-minute reaction check in a small window
+    React {
+        #[arg(long, hide = true, default_value_t = 180)]
+        seconds: u64,
+    },
+    /// Turn reminders on or off, or show one now
+    Remind { what: Remind, switch: Remindable },
+    /// Say what your last time away was: meeting, reading, work, exercise or rest
+    Away {
+        kind: String,
+        /// For another time than the last gap, like 14:00
+        #[arg(long, requires = "to")]
+        from: Option<String>,
+        #[arg(long, requires = "from")]
+        to: Option<String>,
+    },
+    /// Save your sleep: "sleep 23:30 07:10", or "sleep import FILE" from a watch
+    Sleep {
+        #[arg(num_args = 2, value_names = ["ASLEEP", "AWAKE"])]
+        times: Vec<String>,
+    },
+    /// Words that must never be stored in a title: never add bank
+    Never { action: Option<Change>, word: Vec<String> },
+    /// Show the key other programs need for the local API and MCP over HTTP
+    Key,
+    /// Show or restore the key that opens your data file. Keep it somewhere safe
+    RecoveryKey { action: Option<Recovery> },
     /// Ask your local model about your data
     Ask { question: Vec<String> },
     /// Show or change a setting, for example: set titles false
@@ -92,6 +137,27 @@ enum Switch {
     On,
     Off,
 }
+#[derive(clap::ValueEnum, Clone, PartialEq)]
+enum Remind {
+    Breaks,
+    Checkin,
+}
+#[derive(clap::ValueEnum, Clone, PartialEq)]
+enum Remindable {
+    On,
+    Off,
+    /// Show it now
+    Test,
+}
+#[derive(clap::ValueEnum, Clone, PartialEq)]
+enum Change {
+    Add,
+    Remove,
+}
+#[derive(clap::ValueEnum, Clone, PartialEq)]
+enum Recovery {
+    Restore,
+}
 
 fn main() {
     if let Err(e) = run(Cli::parse()) {
@@ -111,16 +177,36 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 
 fn run(cli: Cli) -> Result<()> {
     let port = cli.port;
-    match cli.cmd.unwrap_or(Cmd::Start) {
-        Cmd::Start => start(port),
-        Cmd::Mcp => runtime()?.block_on(mcp::stdio()),
-        Cmd::Stop => {
-            call(port, "stop", Some(json!({})))?;
-            println!("Stopped.");
+    match cli.cmd.unwrap_or(Cmd::Start { background: false }) {
+        Cmd::Start { background: false } => start(port),
+        #[cfg(windows)]
+        Cmd::Start { background: true } => {
+            if running().is_none() {
+                system::background(port)?;
+            }
+            println!("NeuroTrack is running in the background. To stop it: neurotrack stop");
             Ok(())
         }
+        #[cfg(windows)]
+        Cmd::Autostart { switch } => {
+            system::autostart(switch == Switch::On)?;
+            println!("{}", if system::autostarts() { "NeuroTrack will start when you sign in to Windows." } else { "NeuroTrack will not start with Windows." });
+            Ok(())
+        }
+        Cmd::Mcp => runtime()?.block_on(mcp::stdio()),
+        Cmd::Stop => {
+            call("stop", Some(json!({})))?;
+            for _ in 0..100 {
+                if running().is_none() {
+                    println!("Stopped.");
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            bail!("it was asked to stop, but is still running")
+        }
         Cmd::Status => {
-            let v = call(port, "now", None)?;
+            let v = call("now", None)?;
             let n = &v["now"];
             println!("State:    {}", n["state"].as_str().filter(|s| !s.is_empty()).unwrap_or("starting"));
             println!("In front: {}  {}", text(&n["app"]), text(&n["title"]));
@@ -138,20 +224,24 @@ fn run(cli: Cli) -> Result<()> {
             print_patterns(&analyze::patterns(&Store::open()?, days)?);
             Ok(())
         }
+        Cmd::Week => {
+            print_week(&analyze::week(&Store::open()?)?);
+            Ok(())
+        }
         Cmd::Pause { minutes } => {
             let until = minutes.filter(|m| *m > 0).map_or(-1, |m| store::now_ms() + m * 60_000);
-            set(port, json!({ "paused_until": until }))?;
+            set(json!({ "paused_until": until }))?;
             println!("{}", minutes.map_or("Paused until you resume.".into(), |m| format!("Paused for {m} minutes.")));
             Ok(())
         }
         Cmd::Resume => {
-            set(port, json!({ "paused_until": 0 }))?;
+            set(json!({ "paused_until": 0 }))?;
             println!("Tracking again.");
             Ok(())
         }
         Cmd::Camera { switch } => {
             let on = switch == Switch::On;
-            set(port, json!({ "camera": on }))?;
+            set(json!({ "camera": on }))?;
             println!("{}", if on {
                 "Camera on. It only notes if someone is there and how close. No pictures are kept."
             } else {
@@ -159,12 +249,95 @@ fn run(cli: Cli) -> Result<()> {
             });
             Ok(())
         }
-        Cmd::Checkin { mood, energy, stress, note } => {
-            Store::open()?.add_checkin(&Checkin { ts: 0, mood, energy, stress, note })?;
-            println!("Saved.");
+        Cmd::Checkin { mood, energy, stress, note, wait } => {
+            let r = checkin(mood, energy, stress, note);
+            if wait {
+                println!("{}", r.as_ref().map_or_else(|e| format!("{e:#}"), |_| "Thank you.".into()));
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            r
+        }
+        #[cfg(windows)]
+        Cmd::React { seconds } => {
+            let r = react::run(seconds)?;
+            let s = Store::open()?;
+            if seconds >= react::SECONDS {
+                s.add_reaction(&r)?;
+            }
+            println!("Speed {:.2} answers per second, middle time {:.0} ms, {} slow of {}.", r.speed, r.median_ms, r.lapses, r.trials);
+            println!("Compare it only with your own earlier checks, best at the same time of day. It does not say if you are safe to drive.");
             Ok(())
         }
-        Cmd::React => react(),
+        Cmd::Remind { what, switch: Remindable::Test } => {
+            call("remind", Some(json!({ "show": if what == Remind::Checkin { "checkin" } else { "break" } })))?;
+            println!("Look at the corner of your screen. Windows hides it while Do not disturb is on.");
+            Ok(())
+        }
+        Cmd::Remind { what, switch } => {
+            let on = switch == Remindable::On;
+            let name = if what == Remind::Checkin { "checkin_reminder" } else { "break_reminders" };
+            set(json!({ name: on }))?;
+            println!("{} reminders are {}.", if what == Remind::Checkin { "Check-in" } else { "Break" }, if on { "on" } else { "off" });
+            Ok(())
+        }
+        Cmd::Away { kind, from, to } => {
+            let times = from.zip(to).map(|(a, b)| past_times(&a, &b)).transpose()?;
+            let s = Store::open()?;
+            let a = server::away(&s, &kind, times)?;
+            let z = zone::Zones::load(&s)?;
+            println!("Saved: {} from {} to {}.", a.kind, z.clock(a.start), z.clock(a.end));
+            Ok(())
+        }
+        Cmd::Sleep { times } => {
+            let s = Store::open()?;
+            if times[0] == "import" {
+                let (n, bad) = sleep::import(&s, std::path::Path::new(&times[1]))?;
+                println!("Saved {n} nights.{}", if bad > 0 { format!(" {bad} rows could not be used.") } else { String::new() });
+            } else {
+                let (start, end) = past_times(&times[0], &times[1])?;
+                s.add_sleep(&Sleep { start, end, asleep_min: (end - start) as f64 / 60_000.0, source: "you".into() })?;
+                println!("Saved {} of sleep.", hm((end - start) as f64 / 60_000.0));
+            }
+            Ok(())
+        }
+        Cmd::Never { action, word } => {
+            let word = word.join(" ").trim().to_lowercase();
+            let mut words = Store::open()?.settings().never_record;
+            if let Some(a) = action {
+                anyhow::ensure!(word.chars().count() >= 2, "give a word of two letters or more, for example: never add bank");
+                words.retain(|w| *w != word);
+                if a == Change::Add {
+                    words.push(word);
+                }
+                set(json!({ "never_record": words }))?;
+                println!("Saved. Older titles with these words were cleaned too.");
+            }
+            println!("Never stored: {}", if words.is_empty() { "-".into() } else { words.join(", ") });
+            Ok(())
+        }
+        #[cfg(windows)]
+        Cmd::Key => {
+            std::fs::create_dir_all(store::home())?;
+            println!("{}", crypto::api_key(&store::home())?);
+            Ok(())
+        }
+        #[cfg(windows)]
+        Cmd::RecoveryKey { action: None } => {
+            drop(Store::open()?);
+            println!("{}", crypto::load_key(&store::home(), false)?);
+            eprintln!("Keep this somewhere safe, not on this computer. Anyone with it and your data file can read everything.");
+            Ok(())
+        }
+        #[cfg(windows)]
+        Cmd::RecoveryKey { action: Some(Recovery::Restore) } => {
+            anyhow::ensure!(running().is_none(), "stop NeuroTrack first");
+            crypto::restore_key(&store::home(), &ask_line("Recovery key: ")?)?;
+            Store::open()?;
+            println!("Your data file opens again.");
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        _ => bail!("this works on Windows only for now"),
         Cmd::Ask { question } => {
             println!("{}", model::ask(&Store::open()?, &question.join(" "))?);
             Ok(())
@@ -177,7 +350,7 @@ fn run(cli: Cli) -> Result<()> {
             let v = value.context("give a value too, for example: set titles false")?;
             // Words that are not JSON are plain text.
             let v = serde_json::from_str::<Value>(&v).unwrap_or(Value::String(v));
-            set(port, json!({ n: v }))?;
+            set(json!({ n: v }))?;
             println!("Saved.");
             Ok(())
         }
@@ -186,71 +359,165 @@ fn run(cli: Cli) -> Result<()> {
             if !yes {
                 bail!("this cannot be undone. Run it again with --yes to delete {date}");
             }
-            server::delete(&Store::open()?, &date)?;
+            if running().is_some() {
+                call("delete", Some(json!({ "date": date })))?;
+            } else {
+                server::delete(&Store::open()?, &date)?;
+            }
             println!("Deleted {date}.");
             Ok(())
         }
     }
 }
 
+/// The port of the copy that is running now, if there is one.
+pub fn running() -> Option<u16> {
+    let home = store::home();
+    // The running copy keeps this file locked.
+    match std::fs::File::open(home.join("lock")) {
+        Err(e) if e.raw_os_error() == Some(32) => std::fs::read_to_string(home.join("port")).ok()?.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 fn start(port: u16) -> Result<()> {
-    let rt = runtime()?;
-    let listener = match rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port))) {
-        Ok(l) => l,
-        Err(_) if call(port, "now", None).is_ok() => {
-            println!("NeuroTrack is already running on http://localhost:{port}");
-            return Ok(());
+    let home = store::home();
+    #[cfg(windows)]
+    let _lock = {
+        // Another command may be looking at the lock for a moment.
+        let mut lock = system::lock(&home)?;
+        for _ in 0..5 {
+            if lock.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            lock = system::lock(&home)?;
         }
-        Err(e) => return Err(e).with_context(|| format!("port {port} is taken. Try --port {}", port + 1)),
+        match lock {
+            Some(l) => l,
+            None => {
+                println!("NeuroTrack is already running. To see it: neurotrack status");
+                return Ok(());
+            }
+        }
     };
+    let _ = std::fs::remove_file(home.join("port"));
+    let rt = runtime()?;
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))
+        .with_context(|| format!("port {port} is taken. Try --port {}", port.wrapping_add(1)))?;
     let shared = collect::Shared::new(Store::open()?);
+    #[cfg(windows)]
+    let key = crypto::api_key(&home)?;
+    #[cfg(not(windows))]
+    let key = String::new();
     let threads = collect::start(shared.clone())?;
+    std::fs::write(home.join("port"), port.to_string())?;
     let set = shared.settings.lock().unwrap().clone();
     println!("NeuroTrack is running. Everything stays on this computer.\n");
     println!("  API    http://localhost:{port}");
     println!("  MCP    http://localhost:{port}/mcp   or the command: neurotrack mcp");
     println!("  Data   {}", store::home().join("data.db").display());
-    println!("  Camera {}", if set.camera { "on" } else { "off" });
+    let on = |b: bool| if b { "on" } else { "off" };
+    println!("  Key    neurotrack key   (other programs need it)");
+    println!("  Camera {}   Break reminders {}   Check-in reminder {}", on(set.camera), on(set.break_reminders), on(set.checkin_reminder));
     if set.is_paused(store::now_ms()) {
         println!("\nTracking is paused. To resume: neurotrack resume");
     }
     println!("\nIn another terminal: neurotrack day");
     println!("Press Ctrl+C to stop.");
-    let r = rt.block_on(server::run(shared, listener));
+    let r = rt.block_on(server::run(shared, listener, key));
     for t in threads {
         let _ = t.join(); // saves the last minute
     }
+    let _ = std::fs::remove_file(home.join("port"));
     r
 }
 
 /// Ask the running program.
-fn call(port: u16, path: &str, body: Option<Value>) -> Result<Value> {
+fn call(path: &str, body: Option<Value>) -> Result<Value> {
+    let port = running().context("NeuroTrack is not running. Start it with: neurotrack")?;
+    #[cfg(windows)]
+    let key = crypto::api_key(&store::home())?;
+    #[cfg(not(windows))]
+    let key = String::new();
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(10)))
         .proxy(None)
         .http_status_as_error(false)
         .build()
         .into();
     let url = format!("http://127.0.0.1:{port}/api/{path}");
+    let auth = format!("Bearer {key}");
     let r = match body {
-        Some(b) => agent.post(url).send_json(b),
-        None => agent.get(url).call(),
+        Some(b) => agent.post(url).header("authorization", auth).send_json(b),
+        None => agent.get(url).header("authorization", auth).call(),
     };
-    let v: Value = r.ok().context("NeuroTrack is not running. Start it with: neurotrack")?.body_mut().read_json()?;
+    let v: Value = r.context("NeuroTrack is running but does not answer, so nothing was changed")?.body_mut().read_json()?;
     match v["error"].as_str() {
         Some(e) => bail!("{e}"),
         None => Ok(v),
     }
 }
 
-/// Change a setting in the running program, or in the file when it is not running.
-fn set(port: u16, patch: Value) -> Result<()> {
-    if call(port, "now", None).is_ok() {
-        call(port, "settings", Some(patch))?;
+/// Change a setting in the running program, or in the file when nothing runs.
+fn set(patch: Value) -> Result<()> {
+    if running().is_some() {
+        call("settings", Some(patch))?;
     } else {
         server::change(None, &Store::open()?, &patch)?;
     }
     Ok(())
+}
+
+fn ask_line(question: &str) -> Result<String> {
+    print!("{question}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    anyhow::ensure!(std::io::stdin().lock().read_line(&mut line)? > 0, "no answer, nothing saved");
+    Ok(line.trim().to_string())
+}
+
+fn checkin(mood: Option<i64>, energy: Option<i64>, stress: Option<i64>, note: String) -> Result<()> {
+    let ask = |have: Option<i64>, question: &str| -> Result<i64> {
+        if let Some(v) = have {
+            return Ok(v);
+        }
+        loop {
+            match ask_line(question)?.parse() {
+                Ok(v @ 1..=5) => return Ok(v),
+                _ => println!("Type a number from 1 to 5."),
+            }
+        }
+    };
+    let asked = mood.is_none();
+    let mood = ask(mood, "Mood, 1 very low to 5 very good: ")?;
+    let energy = ask(energy, "Energy, 1 empty to 5 full: ")?;
+    let stress = ask(stress, "Stress, 1 calm to 5 very stressed: ")?;
+    let note = if asked { ask_line("Note, or Enter to skip: ")? } else { note };
+    Store::open()?.add_checkin(&Checkin { ts: 0, mood, energy, stress, note })?;
+    println!("Saved.");
+    Ok(())
+}
+
+/// Two clock times, the last time they happened. The first may be the evening before.
+fn past_times(from: &str, to: &str) -> Result<(i64, i64)> {
+    let min = |t: &str| -> Result<i64> {
+        let (h, m) = t.split_once(':').context("use times like 23:30")?;
+        let (h, m): (i64, i64) = (h.parse()?, m.parse()?);
+        anyhow::ensure!((0..24).contains(&h) && (0..60).contains(&m), "use times like 23:30");
+        Ok(h * 60 + m)
+    };
+    let (a, b) = (min(from)?, min(to)?);
+    let now = store::now_ms();
+    let local = now / 60_000 + zone::system(now);
+    let mut end = local.div_euclid(1440) * 1440 + b;
+    if end > local {
+        end -= 1440;
+    }
+    let start = end - (b - a).rem_euclid(1440);
+    let utc = |m: i64| (m - zone::system((m - zone::system(now)) * 60_000)) * 60_000;
+    Ok((utc(start), utc(end)))
 }
 
 fn export(file: &std::path::Path) -> Result<()> {
@@ -259,7 +526,7 @@ fn export(file: &std::path::Path) -> Result<()> {
     let mut out = std::io::BufWriter::new(std::fs::File::create(file)?);
     // Rows are written one at a time, so a large history needs little memory.
     write!(out, "{{")?;
-    for (i, table) in ["span", "minute", "app_minute", "checkin", "reaction"].iter().enumerate() {
+    for (i, table) in ["span", "minute", "app_minute", "checkin", "reaction", "away", "sleep", "tracked", "zone"].iter().enumerate() {
         write!(out, "{}\n\"{table}\":[", if i > 0 { "," } else { "" })?;
         let mut q = s.db.prepare(&format!("SELECT * FROM {table}"))?;
         let cols: Vec<String> = q.column_names().map(String::from).collect();
@@ -285,54 +552,6 @@ fn export(file: &std::path::Path) -> Result<()> {
     writeln!(out, "\n}}")?;
     out.flush()?;
     println!("Saved to {}. It holds your private data, so keep it safe.", file.display());
-    Ok(())
-}
-
-fn react() -> Result<()> {
-    println!("Press Enter as soon as you see NOW. It takes about a minute. Press Enter to begin.");
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for _ in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if tx.send(Instant::now()).is_err() {
-                break;
-            }
-        }
-    });
-    rx.recv()?;
-    let mut seed = store::now_ms() as u64 | 1;
-    let mut times = Vec::new();
-    let begin = Instant::now();
-    while times.len() < 12 && begin.elapsed() < Duration::from_secs(90) {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        match rx.recv_timeout(Duration::from_millis(1500 + seed % 4500)) {
-            Ok(_) => {
-                println!("Too early. Wait for NOW.");
-                continue;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(e) => return Err(e.into()),
-        }
-        print!("NOW ");
-        std::io::stdout().flush()?;
-        let shown = Instant::now();
-        let ms = rx.recv_timeout(Duration::from_secs(3)).map(|t| (t - shown).as_secs_f64() * 1000.0).unwrap_or(3000.0);
-        if ms >= 100.0 {
-            println!("{ms:.0} ms");
-            times.push(ms);
-        }
-    }
-    anyhow::ensure!(times.len() >= 5, "not enough answers, nothing saved");
-    times.sort_by(f64::total_cmp);
-    let r = store::Reaction {
-        ts: 0,
-        median_ms: times[times.len() / 2],
-        lapses: times.iter().filter(|t| **t > 500.0).count() as i64,
-        trials: times.len() as i64,
-    };
-    Store::open()?.add_reaction(&r)?;
-    println!("\nYour middle time was {:.0} ms, with {} slow answers. Compare it only with your own earlier results.", r.median_ms, r.lapses);
     Ok(())
 }
 
@@ -382,6 +601,15 @@ fn print_day(d: &DayReport) {
             println!("  {} to {}  {:>7}  {}", l.start, l.end, hm(l.minutes as f64), l.mostly);
         }
     }
+    for (title, list) in [("Not tracked", &d.not_tracked), ("Away", &d.away)] {
+        if !list.is_empty() {
+            println!("\n{title}");
+            list.iter().for_each(|l| println!("  {} to {}  {:>7}  {}", l.start, l.end, hm(l.minutes as f64), l.mostly));
+        }
+    }
+    if let Some(m) = d.asleep_min {
+        println!("\nAsleep: {}", hm(m));
+    }
     if !d.hours.is_empty() {
         println!("\nHours{}", d.peak_hour.map_or(String::new(), |h| format!("   (peak at {h:02}:00)")));
         for h in &d.hours {
@@ -430,4 +658,41 @@ fn print_patterns(p: &analyze::Patterns) {
         p.notes.iter().for_each(|n| println!("- {n}"));
     }
     println!("\nThese are hints from your own data, not a diagnosis.\n");
+}
+
+fn print_week(w: &analyze::Week) {
+    println!("\nWeek {} to {}   {} days with data", w.from, w.to, w.days_with_data);
+    let before = |x: Option<String>| x.map_or(String::new(), |x| format!("   (before: {x})"));
+    println!("  Active a day      {}{}", hm(w.active_min_a_day), before(w.active_min_a_day_before.map(hm)));
+    if let Some(m) = w.mental_strength {
+        println!("  Mental strength   {}{}", num(m), before(w.mental_strength_before.map(num)));
+    }
+    if let Some(m) = w.asleep_min {
+        println!("  Asleep a night    {}", hm(m));
+    }
+    if !w.areas.is_empty() {
+        println!("\nPressure                 this week  before");
+        w.areas.iter().for_each(|a| println!("  {:<22} {:>9} {:>7}", a.name, num(a.this_week), num(a.before)));
+    }
+    if let Some(h) = w.steadiest_hour {
+        println!("\nBest hour for hard work: {h:02}:00");
+    }
+    println!();
+    w.notes.iter().chain(&w.last_week).for_each(|n| println!("- {n}"));
+    if let Some(t) = &w.try_this {
+        println!("\nOne thing to try. {t}");
+    }
+    println!("\nThese are hints from your own data, not a diagnosis.\n");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clock_times_mean_the_last_time_they_happened() {
+        let (a, b) = super::past_times("23:30", "07:10").unwrap();
+        assert_eq!((b - a) / 60_000, 460);
+        let now = super::store::now_ms();
+        assert!(b <= now && now - b < 90_000_000);
+        assert!(super::past_times("25:00", "07:10").is_err());
+    }
 }

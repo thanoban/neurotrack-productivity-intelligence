@@ -1,13 +1,14 @@
 //! Windows collectors. Raw Input listens beside the input path, so it can never
 //! slow down or block a key press the way a keyboard hook can.
 
-use super::{Look, Now, Recorder, Shared, SharedKeyboard, clean_title};
+use super::remind::{Moment, Nudge};
+use super::{Look, Now, Recorder, Shared, SharedKeyboard, clean_title, watch_limit};
 use crate::rhythm::Pointer;
 use crate::store::now_ms;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, OnceLock, atomic::Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -18,10 +19,13 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::Input::*;
+use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Interface, PWSTR, w};
 
@@ -31,6 +35,7 @@ pub fn start(shared: Arc<Shared>) -> Result<Vec<std::thread::JoinHandle<()>>> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    let _ = SHARED.set(shared.clone());
     let (a, b) = (shared.clone(), shared.clone());
     let thread = |name: &str| std::thread::Builder::new().name(name.into()).stack_size(STACK);
     // The input thread waits for messages and ends with the process.
@@ -46,12 +51,115 @@ pub fn start(shared: Arc<Shared>) -> Result<Vec<std::thread::JoinHandle<()>>> {
 
 // ---------------------------------------------------------------- input
 
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+const SHOW_NUDGE: u32 = WM_APP + 1;
+const TRAY: u32 = WM_APP + 2;
+
+/// The hidden window: keyboard and mouse input, screen on or off, sign-out, reminders.
+unsafe extern "system" fn window_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let Some(shared) = SHARED.get() else { return unsafe { DefWindowProcW(h, m, wp, lp) } };
+    match m {
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE && lp.0 != 0 => {
+            let s = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
+            if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                shared.display_on.store(s.Data[0] != 0, Ordering::Relaxed); // 2 is dimmed
+            }
+            LRESULT(1)
+        }
+        WM_ENDSESSION if wp.0 != 0 => {
+            // Windows ends the program after this returns, so wait for the last save.
+            shared.closing.store(true, Ordering::Relaxed);
+            shared.stop.store(true, Ordering::Relaxed);
+            wait_saved(shared);
+            LRESULT(0)
+        }
+        SHOW_NUDGE => {
+            let n = shared.nudge.lock().unwrap().take();
+            if let Some(n) = n {
+                tray(h, Some(n));
+            }
+            LRESULT(0)
+        }
+        TRAY => {
+            match lp.0 as u32 & 0xFFFF {
+                NIN_BALLOONUSERCLICK => {
+                    if wp.0 == 2 {
+                        crate::system::open_checkin();
+                    } else {
+                        let day = local_day(now_ms()).0;
+                        shared.reminder.lock().unwrap().skip = day;
+                    }
+                    tray(h, None);
+                }
+                NIN_BALLOONTIMEOUT | NIN_BALLOONHIDE => tray(h, None),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(h, m, wp, lp) },
+    }
+}
+
+pub fn wait_saved(shared: &Shared) {
+    for _ in 0..80 {
+        if shared.saved.load(Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Show a Windows notification, or take the icon away again.
+fn tray(h: HWND, n: Option<Nudge>) {
+    let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, ..Default::default() };
+    let put = |to: &mut [u16], text: &str| {
+        let n = to.len() - 1;
+        to.iter_mut().zip(text.encode_utf16().take(n)).for_each(|(a, b)| *a = b);
+    };
+    unsafe {
+        for id in [1, 2] {
+            d.uID = id;
+            let _ = Shell_NotifyIconW(NIM_DELETE, &d);
+        }
+        let Some(n) = n else { return };
+        let (id, title, text) = match n {
+            Nudge::Break(m) => (1, "Time for a short break?", format!("{m} minutes without a real break. Stand up and look away from the screen for 5 to 10 minutes. Click to stop reminders for today.")),
+            Nudge::Checkin => (2, "How are you today?", "Click to answer three short questions. It stays on this computer.".to_string()),
+        };
+        d.uID = id;
+        d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_INFO;
+        d.uCallbackMessage = TRAY;
+        d.hIcon = LoadIconW(None, IDI_INFORMATION).unwrap_or_default();
+        d.dwInfoFlags = NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        put(&mut d.szTip, "NeuroTrack");
+        put(&mut d.szInfoTitle, title);
+        put(&mut d.szInfo, &text);
+        let _ = Shell_NotifyIconW(NIM_ADD, &d);
+    }
+}
+
+/// A call, a game, a film or a presentation fills the screen, or the user asked for quiet.
+fn full_screen() -> bool {
+    unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|s| !matches!(s, QUNS_ACCEPTS_NOTIFICATIONS | QUNS_APP | QUNS_NOT_PRESENT))
+}
+
+/// Local day and minute of the day.
+fn local_day(now: i64) -> (i64, i64) {
+    let m = now.div_euclid(60_000) + crate::zone::system(now);
+    (m.div_euclid(1440), m.rem_euclid(1440))
+}
+
 fn input_loop(shared: &Shared) -> Result<()> {
     unsafe {
+        let class = WNDCLASSW { lpfnWndProc: Some(window_proc), lpszClassName: w!("NeuroTrack"), ..Default::default() };
+        RegisterClassW(&class);
+        // A normal hidden window, because message-only ones are not told about sign-out.
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0), w!("STATIC"), w!("neurotrack"), WINDOW_STYLE(0),
-            0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None,
+            WS_EX_TOOLWINDOW, w!("NeuroTrack"), w!("NeuroTrack"), WS_POPUP, 0, 0, 0, 0, None, None, None, None,
         )?;
+        shared.window.store(hwnd.0 as isize, Ordering::Relaxed);
+        let _ = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let dev = |usage| RAWINPUTDEVICE { usUsagePage: 1, usUsage: usage, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
         RegisterRawInputDevices(&[dev(2), dev(6)], size_of::<RAWINPUTDEVICE>() as u32)?;
 
@@ -130,6 +238,13 @@ fn desktop_loop(shared: &Shared) {
     let mut tick = 0u64;
     let mut around = Around::default();
     let mut was_paused = false;
+    let mut last_app = String::new();
+    let mut awake = crate::system::signed_in(); // only for the first start
+    {
+        let store = shared.store.lock().unwrap();
+        let mut r = shared.reminder.lock().unwrap();
+        r.asked = store.get("asked").and_then(|d| d.parse().ok()).unwrap_or(0);
+    }
 
     while !shared.stop.load(Ordering::Relaxed) {
         // Fast only while the user is touching something.
@@ -153,16 +268,18 @@ fn desktop_loop(shared: &Shared) {
         tick += 1;
 
         let set = shared.settings.lock().unwrap().clone_light();
-        if set.paused && was_paused {
-            *shared.tally.lock().unwrap() = Default::default(); // nothing counts while paused
+        if set.paused {
+            if was_paused {
+                *shared.tally.lock().unwrap() = Default::default(); // nothing counts while paused
+                continue;
+            }
+            was_paused = true;
+            rec.end(&shared.store.lock().unwrap(), &shared.tally, now, "paused"); // keep what came before
+            *shared.now.lock().unwrap() = Now { state: "paused", ..Default::default() };
             continue;
         }
-        if set.paused || slept {
-            rec.stop(&shared.store.lock().unwrap(), &shared.tally); // keep what came before
-            was_paused = set.paused;
-            if set.paused {
-                *shared.now.lock().unwrap() = Now { state: "paused", ..Default::default() };
-            }
+        if slept {
+            rec.stop(&shared.store.lock().unwrap(), &shared.tally);
             continue;
         }
         was_paused = false;
@@ -173,7 +290,10 @@ fn desktop_loop(shared: &Shared) {
         if let Some(app) = names.of_window(hwnd) {
             let private = set.is_private(&app);
             if set.titles && !private {
-                look.title = clean_title(&window_text(hwnd), &app);
+                let text = window_text(hwnd);
+                if !set.is_never(&text) {
+                    look.title = clean_title(&text, &app);
+                }
             }
             look.app = if private { "Private".into() } else { app };
         }
@@ -186,10 +306,19 @@ fn desktop_loop(shared: &Shared) {
                 camera: in_use("webcam"),
             };
         }
-        let passive = around.mic || around.sound.contains(&look.app) || shared.present.load(Ordering::Relaxed);
+        let watch = watch_limit(
+            shared.display_on.load(Ordering::Relaxed),
+            shared.present.load(Ordering::Relaxed),
+            around.sound.contains(&look.app),
+            around.mic,
+        );
         let state = {
             let store = shared.store.lock().unwrap();
-            let state = rec.look(&store, &shared.tally, now, dt, &look, passive);
+            if shared.forget.swap(false, Ordering::Relaxed) {
+                rec.forget(&shared.tally, now);
+            }
+            rec.begin(&store, now, awake.take());
+            let state = rec.look(&store, &shared.tally, now, dt, &look, watch);
             if state != "away" {
                 let mut t = shared.tally.lock().unwrap();
                 if around.mic { t.mic_s += dt }
@@ -204,6 +333,23 @@ fn desktop_loop(shared: &Shared) {
             }
             state
         };
+        if set.break_after.is_some() || set.ask_checkin {
+            let (day, minute_of_day) = local_day(now);
+            let switched = !last_app.is_empty() && last_app != look.app;
+            let m = Moment {
+                now, day, minute_of_day, switched,
+                using: state != "away",
+                idle_s: look.idle_s,
+                busy: around.mic || around.camera || full_screen(),
+                break_after: set.break_after,
+                ask_checkin: set.ask_checkin,
+            };
+            let n = shared.reminder.lock().unwrap().tick(&m);
+            if let Some(n) = n {
+                nudge(shared, n, day);
+            }
+            last_app.clone_from(&look.app);
+        }
         if tick % 3600 == 60 {
             tidy(shared, now);
         }
@@ -217,7 +363,30 @@ fn desktop_loop(shared: &Shared) {
             camera: around.camera,
         };
     }
-    rec.stop(&shared.store.lock().unwrap(), &shared.tally);
+    let why = if shared.closing.load(Ordering::Relaxed) { "" } else { "stopped" };
+    rec.end(&shared.store.lock().unwrap(), &shared.tally, now_ms(), why);
+    shared.saved.store(true, Ordering::Relaxed);
+}
+
+fn nudge(shared: &Shared, n: Nudge, day: i64) {
+    if n == Nudge::Checkin {
+        let store = shared.store.lock().unwrap();
+        let _ = store.put("asked", &day.to_string());
+        let from = now_ms() - local_day(now_ms()).1 * 60_000;
+        if store.checkins(from, i64::MAX).is_ok_and(|c| !c.is_empty()) {
+            return; // answered already
+        }
+    }
+    try_nudge(shared, n);
+}
+
+/// Show a reminder now.
+pub fn try_nudge(shared: &Shared, n: Nudge) {
+    *shared.nudge.lock().unwrap() = Some(n);
+    let h = HWND(shared.window.load(Ordering::Relaxed) as *mut c_void);
+    unsafe {
+        let _ = PostMessageW(Some(h), SHOW_NUDGE, WPARAM(0), LPARAM(0));
+    }
 }
 
 #[derive(Default)]

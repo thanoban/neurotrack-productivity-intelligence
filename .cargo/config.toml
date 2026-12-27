@@ -1,0 +1,3 @@
+# The encrypted database uses the cryptography built into Windows (src/crypto.rs), not OpenSSL.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLCIPHER_CRYPTO_CUSTOM=neurotrack_crypto_setup"

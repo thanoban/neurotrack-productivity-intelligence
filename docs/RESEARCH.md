@@ -14,13 +14,13 @@ App switching varies more from day to day within one person (45% of the variatio
 
 *Is your mind slowing down?* Evidence: **moderate**.
 
-In six weeks of real office typing, tired people first made more corrections, then also slowed down. Across 75 million interactions, keystroke and click speed followed sleep and time of day. Eye closure is an established sleepiness measure. [3][4][5][6][7]
+In six weeks of office typing, people first made more corrections as the working day went on, then also slowed down. The authors read this as tiredness. Across 75 million interactions, keystroke and click speed followed sleep and time of day. Reaction speed drops after lost sleep, though a 3-minute test shows this less exactly than a long one. [3][4][5][6]
 
 ## Stress
 
 *Are your hands showing pressure?* Evidence: **weak**.
 
-Under stress, people trade pointer accuracy for speed. But in an eight-week field study, models built for each person reached a correlation of only about 0.2 to 0.3 with real stress, and one shared model about 0.1. [8][9]
+Under stress, the usual trade between pointer speed and accuracy shifts, so neither one alone says much. In an eight-week field study, models built for each person reached a correlation of only about 0.2 to 0.3 with real stress, and one shared model about 0.1. In 224 students the personal models did worse than the shared one. So personal weights are used only when they prove better on your own later days. [7][8][9]
 
 ## Low energy and mood
 
@@ -32,7 +32,7 @@ In smartphone typing studies, more severe depression went with more variable spe
 
 *Are your nights getting short or irregular?* Evidence: **moderate**.
 
-Irregular sleep is linked to poorer mental health in a pooled analysis of eight studies. Keyboard activity can estimate rest and activity patterns. We only see when the computer is used, so this is the longest possible night, not measured sleep. [13][14][4]
+Irregular sleep is linked to poorer mental health in a pooled analysis of eight studies. Keyboard activity can estimate rest and activity patterns. Without sleep times from you or a watch, we only see when the computer is used, so that is the longest possible night, not measured sleep. [13][14][4]
 
 ## Recovery
 
@@ -53,11 +53,11 @@ Overtime and extended availability go with poorer recovery in 8,586 workers, mai
 2. Babajanyan et al. (2023). Understanding Attentional Functioning in Adult ADHD. Workshop with adults with ADHD. <https://doi.org/10.3390/ijerph20065077>
 3. de Jong et al. (2020). Dynamics in typewriting performance reflect mental fatigue during real-life office work. Field study, 6 weeks. <https://doi.org/10.1371/journal.pone.0239984>
 4. Althoff et al. (2017). Harnessing the Web for Population-Scale Physiological Sensing: Sleep and Performance. 3 million nights, 75 million interactions. <https://arxiv.org/abs/1701.07083>
-5. McKinley et al. (2011). Evaluation of eye metrics as a detector of fatigue. Lab study. <https://doi.org/10.1177/0018720811411297>
-6. Basner et al. (2011). Validity and Sensitivity of a Brief Psychomotor Vigilance Test to Sleep Deprivation. Lab study. <https://doi.org/10.1016/j.actaastro.2011.07.015>
-7. Antler et al. (2022). The 3-Minute Psychomotor Vigilance Test Demonstrates Inadequate Convergent Validity. Lab study, 83 adults: short tests are less exact. <https://doi.org/10.3389/fnins.2022.815697>
-8. Banholzer et al. (2021). Computer Mouse Movements as an Indicator of Work Stress. Field study, 70 people, 7 weeks. <https://doi.org/10.2196/27121>
-9. Naegelin et al. (2025). One does not fit all: Detecting work-related stress from mouse, keyboard, and cardiac data in the field. Preprint, field study, 36 people, 8 weeks. <https://doi.org/10.1101/2025.08.02.25332538>
+5. Basner et al. (2011). Validity and Sensitivity of a Brief Psychomotor Vigilance Test to Sleep Deprivation. Lab study. <https://doi.org/10.1016/j.actaastro.2011.07.015>
+6. Antler et al. (2022). The 3-Minute Psychomotor Vigilance Test Demonstrates Inadequate Convergent Validity. Lab study, 83 adults: short tests are less exact. <https://doi.org/10.3389/fnins.2022.815697>
+7. Banholzer et al. (2021). Computer Mouse Movements as an Indicator of Work Stress. Field study, 70 people, 7 weeks. <https://doi.org/10.2196/27121>
+8. Naegelin et al. (2025). One does not fit all: Detecting work-related stress from mouse, keyboard, and cardiac data in the field. Preprint, field study, 36 people, 8 weeks. <https://doi.org/10.1101/2025.08.02.25332538>
+9. Aalbers et al. (2023). Smartphone-Tracked Digital Markers of Momentary Subjective Stress in College Students. Field study, 224 students, smartphones. <https://doi.org/10.2196/37469>
 10. Vesel et al. (2020). Effects of mood and aging on keystroke dynamics metadata and their diurnal patterns. Large open sample, smartphones. <https://doi.org/10.1093/jamia/ocaa057>
 11. Zulueta et al. (2018). Predicting Mood Disturbance Severity with Mobile Phone Keystroke Metadata. Bipolar disorder, 8 weeks, smartphones. <https://doi.org/10.2196/jmir.9775>
 12. Ross et al. (2021). Naturalistic smartphone keyboard typing reflects processing speed and executive function. 19 people, smartphones. <https://doi.org/10.1002/brb3.2363>

@@ -98,6 +98,9 @@ pub struct Pointer {
     start_t: f64,
     moved_t: f64,
     path: f64,
+    dir: (f64, f64),
+    steps: f64,
+    turns: f64,
 }
 
 impl Pointer {
@@ -112,6 +115,14 @@ impl Pointer {
                 self.start = (px, py);
                 self.start_t = t;
             }
+            let (dx, dy) = (x - px, y - py);
+            // A turn is a change of direction left-right or up-down since the last step.
+            let turned = dx * self.dir.0 < 0.0 || dy * self.dir.1 < 0.0;
+            if self.path > 0.0 {
+                self.steps += 1.0;
+                self.turns += turned as u8 as f64;
+            }
+            self.dir = (dx, dy);
             self.path += step;
             self.moved_t = t;
             self.at = Some((x, y));
@@ -123,8 +134,11 @@ impl Pointer {
                 out.mouse_straight += straight;
                 out.mouse_ms += ms;
                 out.mouse_moves += 1.0;
+                out.mouse_steps += self.steps;
+                out.mouse_turns += self.turns;
             }
             self.path = 0.0;
+            (self.dir, self.steps, self.turns) = ((0.0, 0.0), 0.0, 0.0);
         }
     }
 }
@@ -177,5 +191,15 @@ mod tests {
         assert_eq!(t.mouse_moves, 1.0);
         assert_eq!(t.mouse_path, 200.0);
         assert!((t.mouse_straight - 141.42).abs() < 0.01);
+        assert_eq!((t.mouse_steps, t.mouse_turns), (1.0, 0.0));
+    }
+
+    #[test]
+    fn a_shaky_pointer_turns_more() {
+        let (mut p, mut t) = (Pointer::default(), Tally::default());
+        for (i, x) in [0., 50., 40., 90., 80., 130., 130., 130., 130., 130.].iter().enumerate() {
+            p.sample(*x, 0.0, i as f64 * 40.0, &mut t);
+        }
+        assert_eq!((t.mouse_moves, t.mouse_steps, t.mouse_turns), (1.0, 4.0, 4.0));
     }
 }

@@ -8,8 +8,8 @@ You start it with one command, the way you start a local n8n.
 
 Full findings and medical references: [RESEARCH.md](RESEARCH.md). The three that shaped the design:
 
-- One shared stress model barely works on real office workers. Personal ones do somewhat better. So you are
-  compared **only with your own last 28 days**, and your check-ins are treated as the truth.
+- One shared stress model barely works on real office workers, and studies disagree on whether personal ones do
+  better. So you are compared **only with your own last 28 days**, and personal weights must first prove themselves.
 - Signals like these are not a diagnosis. So NeuroTrack rates six **areas** and never names a condition.
 - A falsely low score can make people feel worse. So nothing is rated until your normal is known
   (3 days or more), and every reading shows what it is made of.
@@ -23,7 +23,7 @@ Full findings and medical references: [RESEARCH.md](RESEARCH.md). The three that
 | Keyboard | Counts by type (letter, correction, shortcut), hold time, gaps between keys | Which keys, any text |
 | Mouse | Distance, speed, directness, clicks, scrolling | Positions |
 | Camera (off until you turn it on) | Whether someone is there and how close, per minute | Pictures, video, face identity |
-| You | Mood, energy, stress, note, reaction time | |
+| You | Mood, energy, stress, note, reaction speed, sleep times, what time away was | |
 
 If the camera is off, every reading still works from the other sources.
 
@@ -35,7 +35,7 @@ stored as three things together. Moving between the same two apps counts as one 
 
 ```
  input rhythm ─┐
- windows, sound├─► per-minute totals ─► SQLite, ~/.neurotrack/data.db
+ windows, sound├─► per-minute totals ─► encrypted SQLite, ~/.neurotrack/data.db
  mic, camera  ─┘                              │
                                         analysis, on request
                       ┌───────────────┬───────┴────────┬──────────────────┐
@@ -59,7 +59,8 @@ one file with no runtime to install.
 - The server listens on this computer only and refuses requests that come from other websites.
 - Key codes are turned into a type in memory straight away and are never written down.
 - The model link accepts only addresses on this computer, and refuses Ollama's cloud models.
-- MCP leaves out window titles unless you allow them, because an MCP client may use a cloud model.
+- The data file is encrypted, with its key locked to the Windows account. The API needs a key.
+- MCP leaves out window titles and check-in notes unless you allow them, because an MCP client may use a cloud model.
 
 ## Readings
 
@@ -68,24 +69,30 @@ Six weak-point areas. For each, 50 is your usual and higher means more pressure 
 | Area | Signals used |
 |---|---|
 | Attention | app switches per hour, settled time, time drifting to media and social |
-| Mental tiredness | gap between keys, corrections, key hold time, reaction time |
-| Stress | pointer speed against directness, typing rhythm, corrections |
+| Mental tiredness | gap between keys, corrections, key hold time, reaction speed |
+| Stress | pointer speed traded against precision, typing rhythm, corrections |
 | Low energy and mood | uneven rhythm, slower typing, shorter work laps, less activity |
-| Sleep and body clock | longest night gap, start time away from your usual, late-night use |
+| Sleep and body clock | time asleep and middle of sleep if known, else longest night gap; start time away from your usual, late-night use |
 | Recovery | active hours, breaks, late-night use |
 
 - **Mental strength** is 100 minus the average pressure, plus your check-in if you did one today.
 - **Steadiness** works from day one: settled 5-minute blocks and how rarely you switch.
 - **Laps** are stretches of work separated by at least 5 minutes away. **Peak hours** are when you are most
   active and when you are steadiest.
-- Each signal is compared with your own median and spread, and limited so one odd signal cannot dominate.
+- Each signal is compared with your own median and spread, at the same time of day where there is enough data. It is
+  limited so one odd signal cannot dominate, and very small changes never count.
+- Time when tracking was off is never read as rest or sleep. Meetings and other work away from the screen count as work.
 
-The weights are reasoned starting points, not validated. `neurotrack patterns` checks them against your check-ins.
+The weights are reasoned starting points, not validated. After 60 days with a check-in, weights fitted to you are tested on
+later days they have not seen. They are used only if they beat both your own average and the general weights.
 
 ## Phases
 
-1. **Done:** Windows tracking, camera presence, database, six readings, patterns, check-in, reaction check,
-   terminal commands, local API, MCP, local model link, npm package file.
-2. **Next:** dashboard on top of the local API; start with Windows and a tray icon; break reminders; encrypted database.
-3. **Later:** eye closure from the camera (needs a face model file); browser extension for exact sites; weights fitted
-   to your own check-ins; watch data (heart rate, sleep); macOS and Linux.
+1. **Done, 0.1:** Windows tracking, camera presence, database, six readings, patterns, check-in, terminal commands,
+   local API, MCP, local model link, npm package file.
+2. **Done, 0.2:** encryption, API key, start with Windows, break and check-in reminders, words never to record,
+   labels for time away, weekly review, sleep import, personal weights, longer reaction check.
+3. **Next:** dashboard on top of the local API.
+4. **Later:** tired eyes from the camera (needs a face model file); browser extension for exact sites; macOS and Linux.
+
+Not planned: voice analysis and screen recording. They take more privacy than they give back.
