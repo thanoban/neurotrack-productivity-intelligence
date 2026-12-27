@@ -1,0 +1,11 @@
+/target
+/npm/vendor
+/npm/LICENSE
+/npm/THIRD_PARTY_LICENSES.txt
+*.tgz
+node_modules
+
+# Personal data never belongs in this repo
+*.db
+*.db-*
+/export*.json
